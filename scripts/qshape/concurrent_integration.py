@@ -66,7 +66,7 @@ def run(a):
         if receipt.exists():
             ck(json.loads(receipt.read_text())=={f.name:digest(f) for f in files(p)},'resume receipt mismatch');inspect(p,i,c['queries']);continue
         o,s,policy=POLICIES[i]
-        env=dict(os.environ,**c['inputs']);env.update(OUT=str(p.parent),REPEATS='1',MODES='stats',ORDERS=o,SHARING_MODES=s,CACHE_ONLY='1',RETENTION='frequency' if policy in ('exact','cms_512k') else policy,FREQUENCY_MODE='cms' if policy=='cms_512k' else 'exact',FREQUENCY_BUDGET='524288',FREQUENCY_DEPTH='4',READY_BUDGET='16777216',BUDGET='67108864',GROUP_SIZE='256',CANDIDATE_POOL='512',T='64',W='64',L='100',K='10',CACHES='0',DATA_TYPE='uint8',DIST_FN='l2',HASH_POLICY='mixed',READY_STATS='0',BREAKDOWN='0',SHARD_STATS='0',REUSE_STATS='0',REGION_TRACE='0',FREQUENCY_SHADOW='0',TIMEOUT='900')
+        env=dict(os.environ,**c['inputs']);env.update(OUT=str(p.parent),REPEATS='1',MODES='stats',ORDERS=o,SHARING_MODES=s,CACHE_ONLY='1',RETENTION='frequency' if policy in ('exact','cms_512k') else policy,FREQUENCY_MODE='cms' if policy=='cms_512k' else 'exact',FREQUENCY_BUDGET='524288',FREQUENCY_DEPTH='4',READY_BUDGET='16777216',BUDGET='67108864',GROUP_SIZE='256',CANDIDATE_POOL='512',T='64',W='64',L='100',K='10',CACHES='0',DATA_TYPE=os.environ.get('DATA_TYPE','float'),DIST_FN='l2',HASH_POLICY='mixed',READY_STATS='0',BREAKDOWN='0',SHARD_STATS='0',REUSE_STATS='0',REGION_TRACE='0',FREQUENCY_SHADOW='0',TIMEOUT='900')
         subprocess.run(['bash','scripts/qshape/run_sharing.sh'],env=env,check=True)
         inspect(p,i,c['queries'])
         tmp=receipt.with_suffix('.tmp');tmp.write_text(json.dumps({f.name:digest(f) for f in files(p)}));tmp.replace(receipt)
