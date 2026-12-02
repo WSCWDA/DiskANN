@@ -101,43 +101,58 @@ def burst_order(ids, labels, clusters, burst):
 
 
 def generate_workloads(args, labels, rng):
-    sizes = np.bincount(labels, minlength=args.num_clusters)
-    clusters = sorted(range(args.num_clusters), key=lambda c: (-sizes[c],c))[:args.active_clusters]
-    pools = [np.flatnonzero(labels==c) for c in clusters]
-    if any(len(p)<args.per_cluster for p in pools):
-        raise ValueError("reduce --per-cluster: insufficient distinct IDs")
-    if 5*args.phase_length > sum(map(len,pools)):
-        raise ValueError("reduce --phase-length: exceeds unique active query pool")
-    total = args.active_clusters*args.per_cluster
-    selected = sample_quotas(pools, [args.per_cluster]*len(pools), rng)
-    w2 = rng.permutation(selected)
+    total = args.num_queries
+    if total != len(labels):
+        raise ValueError("full-pool mode requires --num-queries equal to source rows")
+    clusters = np.unique(labels).tolist()
+    if len(clusters) < 4:
+        raise ValueError("at least four nonempty clusters required")
+    pools = [np.flatnonzero(labels == c) for c in clusters]
+    original = np.arange(total, dtype=np.int64)
+    w2 = rng.permutation(original)
     w3 = burst_order(w2, labels, clusters, args.burst_size)
-    ranks = np.arange(1,len(pools)+1,dtype=float)
-    zipf_counts = allocate(total,ranks**(-args.zipf_theta),[len(p) for p in pools])
-    w4 = rng.permutation(sample_quotas(pools,zipf_counts,rng))
-    # Independent pool per workload; no repeated query IDs even across W5 phases.
-    remaining = [p.copy() for p in pools]
-    phases = []
-    for t in range(5):
-        hot = {(2*t)%len(pools),(2*t+1)%len(pools)}
-        probs = np.asarray([args.hot_ratio/2 if i in hot else
-                            (1-args.hot_ratio)/(len(pools)-2)
-                            for i in range(len(pools))])
-        quotas = allocate(args.phase_length,probs,[len(p) for p in remaining])
-        phase = []
-        for i, count in enumerate(quotas):
-            if count:
-                indices = rng.choice(len(remaining[i]),size=int(count),replace=False)
-                phase.extend(int(x) for x in remaining[i][indices])
-                remaining[i] = np.delete(remaining[i],indices)
-        phases.append(rng.permutation(np.asarray(phase,dtype=np.int64)))
+    # Random rank assignment avoids systematically favoring large clusters.
+    ranked = rng.permutation(clusters).tolist()
+    ranks = np.arange(1, len(ranked)+1, dtype=float)
+    weights = ranks**(-args.zipf_theta)
+    targets = total*weights/weights.sum()
+    quotas = np.floor(targets).astype(int)
+    quotas[np.argsort(-(targets-quotas), kind="stable")[:total-int(quotas.sum())]] += 1
+    selected = []
+    for c, count in zip(ranked, quotas):
+        pool = np.flatnonzero(labels == c)
+        first = rng.permutation(pool)[:count]
+        extra = int(count)-len(first)
+        if extra:
+            # Balanced repeats: each ID appears at most ceil(count/capacity).
+            cycles, tail = divmod(extra, len(pool))
+            first = np.concatenate([first, np.tile(pool, cycles), rng.permutation(pool)[:tail]])
+        selected.extend(first.tolist())
+    w4 = rng.permutation(np.asarray(selected, dtype=np.int64))
+    # Assign whole clusters to four approximately balanced topic groups.
+    groups = [[] for _ in range(4)]
+    sizes = [0]*4
+    for pool in sorted(pools, key=len, reverse=True):
+        i = int(np.argmin(sizes))
+        groups[i].extend(pool.tolist())
+        sizes[i] += len(pool)
+    # Each group contributes hot_ratio of its IDs to its own phase,
+    # distributing the remainder evenly across the other phases.
+    phases = [[] for _ in range(4)]
+    for i, group in enumerate(groups):
+        ids = rng.permutation(group)
+        hot = int(round(len(ids)*args.hot_ratio))
+        phases[i].extend(ids[:hot].tolist())
+        for j, part in zip([j for j in range(4) if j != i], np.array_split(ids[hot:],3)):
+            phases[j].extend(part.tolist())
+    phase_arrays = [rng.permutation(np.asarray(p,dtype=np.int64)) for p in phases]
     return dict(
-        W1_original=(np.arange(len(labels),dtype=np.int64),None),
-        W2_clustered_random=(w2,None),
+        W1_original=(original,None),
+        W2_random_shuffled=(w2,None),
         W3_clustered_burst=(w3,None),
         W4_zipfian=(w4,None),
-        W5_phase_shifting=(np.concatenate(phases),np.repeat(np.arange(5),args.phase_length))
-    ),clusters,zipf_counts
+        W5_phase_shifting=(np.concatenate(phase_arrays),np.repeat(np.arange(4),[len(p) for p in phase_arrays]))
+    ),clusters,dict(zip(ranked,quotas.tolist()))
 
 
 def digest(path):
@@ -151,14 +166,17 @@ def digest(path):
 def verify(root, query_file, gt_file):
     originals = load_matrix(query_file)
     gid, gd = load_truthset(gt_file,len(originals))
-    paths = sorted(Path(root).glob("W*"))
+    names = ["W1_original", "W2_random_shuffled", "W3_clustered_burst", "W4_zipfian", "W5_phase_shifting"]
+    paths = [Path(root)/name for name in names]
     if len(paths)!=5:
         raise ValueError("expected five workload directories")
     id_map = {}
     for path in paths:
         ids = np.load(path/"query_ids.npy",allow_pickle=False)
-        if ids.ndim!=1 or not len(ids) or len(np.unique(ids))!=len(ids):
+        if ids.ndim!=1 or len(ids)!=len(originals) or not np.issubdtype(ids.dtype,np.integer):
             raise ValueError(f"{path}: invalid or duplicate IDs")
+        if path.name != "W4_zipfian" and len(np.unique(ids)) != len(ids):
+            raise ValueError(f"{path}: unexpected duplicate IDs")
         if ids.min()<0 or ids.max()>=len(originals):
             raise ValueError(f"{path}: ID out of bounds")
         q = load_matrix(path/"query.bin")
@@ -168,9 +186,11 @@ def verify(root, query_file, gt_file):
         if not np.array_equal(g1,gid[ids]) or not np.array_equal(g2,gd[ids]):
             raise ValueError(f"{path}: groundtruth mapping mismatch")
         id_map[path.name] = ids
-    if not np.array_equal(np.sort(id_map["W2_clustered_random"]),
+    if not np.array_equal(np.sort(id_map["W2_random_shuffled"]),
                           np.sort(id_map["W3_clustered_burst"])):
         raise ValueError("W2/W3 must contain identical query IDs")
+    if not np.array_equal(id_map["W1_original"], np.arange(len(originals))):
+        raise ValueError("W1 must preserve original order")
     return {k:len(v) for k,v in id_map.items()}
 
 
@@ -180,12 +200,10 @@ def main():
     p.add_argument("--gt-file",type=Path,required=True)
     p.add_argument("--output-dir",type=Path,required=True)
     p.add_argument("--num-clusters",type=int,default=32)
-    p.add_argument("--active-clusters",type=int,default=8)
-    p.add_argument("--per-cluster",type=int,default=128)
+    p.add_argument("--num-queries",type=int,default=10000)
     p.add_argument("--burst-size",type=int,default=64)
     p.add_argument("--zipf-theta",type=float,default=.8)
-    p.add_argument("--phase-length",type=int,default=128)
-    p.add_argument("--hot-ratio",type=float,default=.8)
+    p.add_argument("--hot-ratio",type=float,default=.7)
     p.add_argument("--seed",type=int,default=42)
     p.add_argument("--overwrite",action="store_true")
     p.add_argument("--verify-only",action="store_true")
@@ -193,12 +211,12 @@ def main():
     if a.verify_only:
         print(json.dumps(verify(a.output_dir,a.query_file,a.gt_file),indent=2))
         return
-    if any(v<=0 for v in (a.num_clusters,a.active_clusters,a.per_cluster,a.burst_size,a.phase_length)):
+    if any(v<=0 for v in (a.num_clusters,a.num_queries,a.burst_size)):
         p.error("counts, cluster numbers and burst size must be positive")
-    if a.active_clusters<3 or a.active_clusters>a.num_clusters:
-        p.error("active cluster count must be between 3 and total clusters")
-    if not (0<=a.hot_ratio<=1) or a.zipf_theta<0:
-        p.error("hot-ratio must be in [0,1], theta must be nonnegative")
+    if a.num_clusters<4:
+        p.error("at least four clusters required")
+    if not (.25<=a.hot_ratio<=1) or not np.isfinite(a.zipf_theta) or a.zipf_theta<0:
+        p.error("hot-ratio must be in [0.25,1], theta must be nonnegative")
     if a.output_dir.exists() and any(a.output_dir.iterdir()) and not a.overwrite:
         p.error("output directory not empty; explicitly use --overwrite")
     q = load_matrix(a.query_file)
@@ -220,8 +238,9 @@ def main():
     np.save(a.output_dir/"cluster_centroids.npy",km.cluster_centers_)
     result={}
     for name,(ids,phases) in workloads.items():
-        if len(ids)!=len(np.unique(ids)):
-            raise ValueError(f"{name}: repeated original queries")
+        unique, multiplicity = np.unique(ids, return_counts=True)
+        if len(ids)!=a.num_queries or (name!="W4_zipfian" and len(unique)!=len(ids)):
+            raise ValueError(f"{name}: invalid request count or repeats")
         dest=a.output_dir/name
         dest.mkdir()
         write_matrix(dest/"query.bin",q[ids])
@@ -234,14 +253,18 @@ def main():
                 w.writerow([pos,int(idx),int(labels[idx]),"" if phases is None else int(phases[pos])])
         meta=dict(workload=name,query_count=len(ids),dimensions=q.shape[1],
                   seed=a.seed,clusters=clusters,burst_size=a.burst_size,
-                  zipf_theta=a.zipf_theta,phase_length=a.phase_length,
-                  hot_ratio=a.hot_ratio,unique_ids=True)
+                  zipf_theta=a.zipf_theta,hot_ratio=a.hot_ratio,
+                  total_requests=len(ids),unique_query_ids=len(unique),
+                  repeated_requests=len(ids)-len(unique),repeat_ratio=1-len(unique)/len(ids),
+                  max_repeat_per_query=int(multiplicity.max()),
+                  cluster_counts=np.bincount(labels[ids],minlength=a.num_clusters).tolist(),
+                  phase_cluster_counts=None if phases is None else [np.bincount(labels[ids[phases==t]],minlength=a.num_clusters).tolist() for t in np.unique(phases)])
         (dest/"metadata.json").write_text(json.dumps(meta,indent=2)+"\n")
         result[name]=meta
-    manifest=dict(version=1,source_query=str(a.query_file.resolve()),
+    manifest=dict(version=2,source_query=str(a.query_file.resolve()),
                   source_gt=str(a.gt_file.resolve()),
                   query_sha256=digest(a.query_file),gt_sha256=digest(a.gt_file),
-                  zipf_actual_counts=zipf_counts.tolist(),workloads=result)
+                  zipf_actual_counts=zipf_counts,workloads=result)
     (a.output_dir/"manifest.json").write_text(json.dumps(manifest,indent=2)+"\n")
     print(json.dumps(dict(output=str(a.output_dir.resolve()),
                           validated=verify(a.output_dir,a.query_file,a.gt_file)),indent=2))
