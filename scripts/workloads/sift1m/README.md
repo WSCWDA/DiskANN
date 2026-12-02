@@ -117,3 +117,19 @@ plus workload_statistics.csv. The script checks 10,000 rows per workload
 and trace/ID alignment. Query position is not measured I/O arrival time.
 Unique IDs do not imply distinct vector values. The visualization does not
 measure page overlap or physical I/O savings.
+
+## Two-level evaluation suite (recommended for paper)
+
+The legacy five-workload generator remains unchanged. Use generate_two_level.py for the new suite:
+
+```bash
+python3 -m pip install numpy scikit-learn faiss-cpu
+python3 scripts/workloads/sift1m/generate_two_level.py \
+  --base-file "$SIFT_BASE" --query-file "$SIFT_QUERY" --gt-file "$SIFT_GT" \
+  --output-dir "$WORKLOAD_DIR/two_level" --num-queries 10000 \
+  --prototypes 2000 --alpha 0.05 --zipf-theta 0.8 --threads 16
+```
+
+Use the exact float32 base matrix in the original index ID order. The output directory must not exist. Standard/W1 is original; controlled/W2, W3, W5 preserve the original query multiset; W6_variant_uniform and W7_variant_zipf use the same 2000 randomly ranked prototypes, normalized Gaussian perturbations and shuffled order. Uniform uses five variants per prototype; Zipf reserves one per prototype and distributes remaining requests by Zipf quotas. Each variant workload checks vector uniqueness and computes exhaustive squared L2 GT using FAISS IndexFlatL2, with the original truthset K. No ANN index rebuild is needed. Exact search can be expensive and requires memory for the base matrix in FAISS. Synthetic perturbations are not claimed to be real semantic queries.
+
+Add --include-repeat-control to emit legacy W4 as an auxiliary repeated-request control. Every workload has 10000 requests by default. parent_query_ids.npy identifies source prototypes; query_ids.npy identifies rows for variants, not original query IDs. request_cluster_ids.npy stores actual variant cluster predictions. The existing visualize_workloads.py is for the legacy flat five-workload layout only; do not use it on the new nested suite without adaptation. Manifest and metadata record vector uniqueness and parent multiplicity separately. GT roundtrip checks are not an independent validation of base/index identity; users must ensure that mapping.
