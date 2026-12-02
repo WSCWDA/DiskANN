@@ -100,3 +100,20 @@ Use `--qshape-grouping original` to preserve the generated order when comparing 
 - `--overwrite` is required for an already populated directory and recreates only workload subdirectories named `W*`; use a dedicated output directory.
 - W1/W2/W3/W5 use identical query sets; W4 changes the request multiset. Report W4 separately with its repeat statistics.
 - The synthetic unit tests validate file structure and mapping. Real SIFT1M index execution and I/O measurements must be performed on your benchmark machine.
+
+## Visualize 10K workloads
+
+```bash
+python3 -m pip install matplotlib
+python3 scripts/workloads/sift1m/visualize_workloads.py \
+  --workload-dir "$WORKLOAD_DIR" \
+  --window 64 \
+  --out-dir "$WORKLOAD_DIR/figures"
+```
+
+Outputs PNG, PDF and SVG for workload_overview, temporal_locality,
+same_cluster_probability, cluster_popularity and unique_query_ratio,
+plus workload_statistics.csv. The script checks 10,000 rows per workload
+and trace/ID alignment. Query position is not measured I/O arrival time.
+Unique IDs do not imply distinct vector values. The visualization does not
+measure page overlap or physical I/O savings.
