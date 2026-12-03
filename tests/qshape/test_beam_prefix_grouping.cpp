@@ -24,6 +24,13 @@ int main() {
     std::sort(sorted.begin(),sorted.end());
     for(uint32_t i=0;i<sorted.size();++i)assert(sorted[i]==i);
     assert(a.entry_ids[0]==10 && a.entry_ids[5]==20);
+    assert(a.group_offsets.front()==0 && a.group_offsets.back()==input.size());
+    assert(a.group_ids.size()==input.size());
+    for(size_t g=1;g<a.group_offsets.size();++g) {
+        const auto entry=a.entry_ids[a.order[a.group_offsets[g-1]]];
+        for(size_t j=a.group_offsets[g-1];j<a.group_offsets[g];++j)
+            assert(a.entry_ids[a.order[j]]==entry && a.group_ids[j]==g-1);
+    }
     // First entry bucket is split into two region-anchor groups.
     assert((a.order[0]==0 || a.order[0]==1));
     assert((a.order[1]==0 || a.order[1]==1));
