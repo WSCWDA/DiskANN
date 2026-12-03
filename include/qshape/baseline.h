@@ -20,6 +20,7 @@ struct RegionEvent {uint64_t offset,length,time,owner,life; const char* kind;};
 struct Query {
  ShadowStats shadow;
  uint32_t beam_entry_id=0;
+ uint32_t entry_override=UINT32_MAX;
  bool beam_prefix_seen=false;
  std::vector<BeamPrefixCandidate> beam_prefix;
  std::vector<BeamNodeRead> beam_reads;
