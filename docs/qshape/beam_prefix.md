@@ -34,10 +34,10 @@ the entry-selection behavior and MUST be evaluated at matched Recall separately.
 BPLG splits queries by selected entry ID and, when an entry bucket is larger than
 group_size, computes region appearance frequency over its short prefix signatures.
 Each query chooses its most frequent present region as primary anchor; oversized
-primary-anchor buckets may be split by secondary anchor. The resulting permutation
-is deterministic. Group-size boundaries in the existing GroupScheduler are fixed
-chunks and can cut across a region-anchor bucket; there is no group completion
-barrier. Report actual hit and I/O statistics, not only region-overlap estimates.
+primary-anchor buckets may be split by secondary anchor. The resulting permutation is deterministic. BPLG also emits explicit group
+boundaries, so its variable-length entry/anchor groups are kept intact by the
+existing scheduler extension and group-level diagnostics. Each group has at most
+group_size queries; there is no group completion barrier. Report actual hit and I/O statistics, not only region-overlap estimates.
 
 ## 2. Source and build (Ubuntu 20.04)
 
