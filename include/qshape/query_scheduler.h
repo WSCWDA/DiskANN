@@ -12,9 +12,17 @@ class GroupScheduler {
  std::mutex mu;
  size_t first=0,window;
 public:
- explicit GroupScheduler(size_t n,size_t size,size_t w):window(w){
-  if(!size||!w)throw std::invalid_argument("invalid scheduler configuration");
-  for(size_t i=0;i<n;){size_t end=i+std::min(size,n-i);groups.push_back({i,end,0});i=end;}
+ explicit GroupScheduler(size_t n,size_t size,size_t w,const std::vector<size_t>& offsets={}):window(w){
+  if(!w || (!size && offsets.empty()))throw std::invalid_argument("invalid scheduler configuration");
+  if(!offsets.empty()) {
+   if(offsets.front()!=0 || offsets.back()!=n)throw std::invalid_argument("invalid group offsets");
+   for(size_t i=1;i<offsets.size();++i) {
+    if(offsets[i]<=offsets[i-1])throw std::invalid_argument("non-increasing group offsets");
+    groups.push_back({offsets[i-1],offsets[i],0});
+   }
+  } else {
+   for(size_t i=0;i<n;){size_t end=i+std::min(size,n-i);groups.push_back({i,end,0});i=end;}
+  }
  }
  static size_t none(){return std::numeric_limits<size_t>::max();}
  size_t take(){
