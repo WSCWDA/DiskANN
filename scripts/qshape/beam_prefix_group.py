@@ -12,7 +12,9 @@ import random
 from collections import Counter, defaultdict
 from pathlib import Path
 
-Region = tuple[int, int]
+from typing import Tuple
+
+Region = Tuple[int, int]
 
 
 def load_trace(meta_path: Path, prefix_path: Path, width: int):
