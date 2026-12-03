@@ -47,12 +47,23 @@ GroupingResult group_beam_prefix(size_t n, const GroupingConfig& cfg, Probe prob
         entries[result.entry_ids[i]].push_back(static_cast<uint32_t>(i));
     }
     result.order.reserve(n);
+    result.group_ids.reserve(n);
+    result.group_offsets.push_back(0);
+    auto emit=[&](const std::vector<uint32_t>& members) {
+        for(size_t i=0;i<members.size();i+=cfg.group_size) {
+            const auto end=std::min(members.size(),i+cfg.group_size);
+            const auto id=static_cast<uint32_t>(result.group_offsets.size()-1);
+            result.order.insert(result.order.end(),members.begin()+i,members.begin()+end);
+            result.group_ids.insert(result.group_ids.end(),end-i,id);
+            result.group_offsets.push_back(result.order.size());
+        }
+    };
     const BeamRegion none={0,0};
     for(const auto& entry:entries) {
         const auto& bucket=entry.second;
         // Cheap path: an entry bucket no larger than one dispatch group.
         if(bucket.size()<=cfg.group_size) {
-            result.order.insert(result.order.end(),bucket.begin(),bucket.end());
+            emit(bucket);
             continue;
         }
         std::map<BeamRegion,size_t> freq;
@@ -76,16 +87,17 @@ GroupingResult group_beam_prefix(size_t n, const GroupingConfig& cfg, Probe prob
         for(const auto& anchor:first) {
             const auto& members=anchor.second;
             if(members.size()<=cfg.group_size || !cfg.second_anchor) {
-                result.order.insert(result.order.end(),members.begin(),members.end());
+                emit(members);
                 continue;
             }
             std::map<BeamRegion,std::vector<uint32_t>> second;
             for(auto q:members)second[choose(q,anchor.first)].push_back(q);
-            for(const auto& sub:second)
-                result.order.insert(result.order.end(),sub.second.begin(),sub.second.end());
+            for(const auto& sub:second)emit(sub.second);
         }
     }
-    if(result.order.size()!=n)throw std::runtime_error("incomplete BPLG permutation");
+    if(result.order.size()!=n || result.group_ids.size()!=n ||
+       result.group_offsets.back()!=n)
+        throw std::runtime_error("incomplete BPLG permutation or grouping boundaries");
     return result;
 }
 } // namespace qshape
