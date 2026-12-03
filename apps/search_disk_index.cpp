@@ -247,14 +247,18 @@ int search_disk_index(diskann::Metric &metric, const std::string &index_path_pre
         const auto grouping_ns = qshape::config().enabled ? qshape::now_ns()-grouping_start : 0;
         const bool group_aware=qshape::config().enabled && qshape::scheduler_config().policy=="group-aware";
         const auto scheduler_init_start=qshape::config().enabled?qshape::now_ns():0;
-        qshape::GroupScheduler scheduler(group_aware?query_num:0,qshape::grouping_config().group_size,qshape::scheduler_config().lookahead);
+        qshape::GroupScheduler scheduler(group_aware?query_num:0,qshape::grouping_config().group_size,qshape::scheduler_config().lookahead,
+            group_aware?grouping.group_offsets:std::vector<size_t>{});
+        auto group_for=[&](size_t pos)->size_t {
+            return grouping.group_ids.empty()?pos/qshape::grouping_config().group_size:grouping.group_ids[pos];
+        };
         const auto scheduler_init_ns=qshape::config().enabled?qshape::now_ns()-scheduler_init_start:0;
         auto s = std::chrono::high_resolution_clock::now();
         auto search_one = [&](int64_t pos, uint64_t dispatch_ns, uint64_t take_ns)
         {
             const int64_t i = qshape::config().enabled ? grouping.order[pos] : pos;
             auto* record = qshape::config().enabled ? &records[i] : nullptr;
-            if(record) { record->id=i; record->execution_id=pos; record->group_id=pos/qshape::grouping_config().group_size; record->thread=omp_get_thread_num(); record->dispatch_ns=dispatch_ns; record->scheduler_ns=take_ns;
+            if(record) { record->id=i; record->execution_id=pos; record->group_id=group_for(pos); record->thread=omp_get_thread_num(); record->dispatch_ns=dispatch_ns; record->scheduler_ns=take_ns;
                 if(!grouping.entry_ids.empty())record->entry_override=grouping.entry_ids[i]; }
             qshape::Scope scope(record);
             if (!filtered_search)
@@ -291,7 +295,7 @@ int search_disk_index(diskann::Metric &metric, const std::string &index_path_pre
                     if(pos==qshape::GroupScheduler::none())break;
                     search_one(pos,dispatch,dispatch-t);
                     const auto done_start=qshape::now_ns();
-                    scheduler.done(pos/qshape::grouping_config().group_size);
+                    scheduler.done(group_for(pos));
                     records[grouping.order[pos]].scheduler_ns+=qshape::now_ns()-done_start;
                 }
             }
@@ -322,7 +326,7 @@ int search_disk_index(diskann::Metric &metric, const std::string &index_path_pre
                 for(size_t pos=0;pos<grouping.order.size();++pos) {
                     const auto qid=grouping.order[pos];
                     entries<<qid<<','<<grouping.entry_ids[qid]<<','<<pos<<','
-                           <<pos/qshape::grouping_config().group_size<<'\n';
+                           <<group_for(pos)<<'\n';
                 }
                 if(!entries)throw std::runtime_error("BPLG entries output failed");
                 std::ofstream options(prefix+"_beam_options.csv");
