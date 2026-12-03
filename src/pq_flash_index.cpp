@@ -1397,6 +1397,7 @@ void PQFlashIndex<T, LabelT>::cached_beam_search(const T *query1, const uint64_t
         }
     }
 
+    if (auto* q=qshape::current(); q && qshape::config().beam_trace) q->beam_entry_id=best_medoid;
     compute_dists(&best_medoid, 1, dist_scratch);
     retset.insert(Neighbor(best_medoid, dist_scratch[0]));
     visited.insert(best_medoid);
@@ -1465,6 +1466,9 @@ void PQFlashIndex<T, LabelT>::cached_beam_search(const T *query1, const uint64_t
                 if(auto* q=qshape::current()) ++q->logical;
                 frontier_read_reqs.emplace_back(get_node_sector((size_t)id) * defaults::SECTOR_LEN,
                                                 num_sectors_per_node * defaults::SECTOR_LEN, fnhood.second);
+                if(auto* q=qshape::current(); q && qshape::config().beam_trace)
+                    q->beam_reads.push_back({hops,static_cast<uint32_t>(i),id,
+                        frontier_read_reqs.back().offset,frontier_read_reqs.back().len});
                 if (stats != nullptr)
                 {
                     stats->n_4k++;
@@ -1611,6 +1615,19 @@ void PQFlashIndex<T, LabelT>::cached_beam_search(const T *query1, const uint64_t
         }
 
         hops++;
+        if(hops==1) {
+            if(auto* q=qshape::current(); q && qshape::config().beam_trace) {
+                q->beam_prefix_seen=true;
+                uint32_t rank=0;
+                for(size_t j=0;j<retset.size() && rank<qshape::config().beam_prefix_limit;++j) {
+                    const auto cand=retset[j];
+                    if(cand.expanded) continue;
+                    q->beam_prefix.push_back({rank++,cand.id,
+                        get_node_sector(cand.id)*defaults::SECTOR_LEN,
+                        num_sectors_per_node*defaults::SECTOR_LEN,cand.distance});
+                }
+            }
+        }
     }
 
     // re-sort by distance
