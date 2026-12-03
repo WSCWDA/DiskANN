@@ -205,6 +205,116 @@ std::vector<bool> PQFlashIndex<T, LabelT>::read_nodes(const std::vector<uint32_t
     return retval;
 }
 
+// BPLG metadata: read the entry neighborhoods ONCE during preparation.
+// These one-time reads are included in the measured grouping preparation time.
+template <typename T, typename LabelT>
+void PQFlashIndex<T, LabelT>::prepare_qshape_prefix_entries(const std::string &entry_file)
+{
+    std::vector<uint32_t> entries;
+    if(entry_file.empty()) {
+        for(size_t i=0;i<_num_medoids;++i)entries.push_back(_medoids[i]);
+    } else {
+        std::ifstream in(entry_file);
+        if(!in)throw std::runtime_error("unable to open QShape entry file");
+        uint64_t id=0;
+        while(in>>id) {
+            if(id>=_num_points || id>UINT32_MAX)throw std::runtime_error("invalid QShape entry ID");
+            const auto node=static_cast<uint32_t>(id);
+            if(std::find(entries.begin(),entries.end(),node)==entries.end())entries.push_back(node);
+            if(entries.size()>4096)throw std::runtime_error("QShape entry list too large");
+        }
+        if(!in.eof())throw std::runtime_error("invalid QShape entry file contents");
+    }
+    if(entries.empty())throw std::runtime_error("empty QShape entry list");
+    if(entries==_qshape_prefix_entries && _qshape_prefix_neighbors.size()==entries.size())
+        return;
+
+    std::vector<std::vector<uint32_t>> neighbors(
+        entries.size(),std::vector<uint32_t>(static_cast<size_t>(_max_degree)));
+    std::vector<T*> unused_coords(entries.size(),nullptr);
+    std::vector<std::pair<uint32_t,uint32_t*>> buffers;
+    buffers.reserve(entries.size());
+    for(auto &item:neighbors)buffers.emplace_back(0,item.data());
+    const auto ok=read_nodes(entries,unused_coords,buffers);
+    for(size_t i=0;i<entries.size();++i) {
+        if(!ok[i] || buffers[i].first>_max_degree)
+            throw std::runtime_error("unable to preload QShape entry neighborhood");
+        neighbors[i].resize(buffers[i].first);
+    }
+    _qshape_prefix_entries=std::move(entries);
+    _qshape_prefix_neighbors=std::move(neighbors);
+    _qshape_prefix_default_entries=entry_file.empty();
+}
+
+// This probe only uses resident compressed vectors and prefetched entry neighbors.
+// The ordinary beam search remains responsible for the real search and I/O.
+template <typename T, typename LabelT>
+std::pair<uint32_t,std::vector<std::pair<uint64_t,uint64_t>>>
+PQFlashIndex<T, LabelT>::probe_qshape_prefix(const T *query1,uint32_t prefix_width)
+{
+    if(!prefix_width || _qshape_prefix_entries.empty() ||
+       _qshape_prefix_neighbors.size()!=_qshape_prefix_entries.size())
+        throw std::runtime_error("QShape prefix probe not initialized");
+    ScratchStoreManager<SSDThreadData<T>> manager(this->_thread_data);
+    auto scratch=manager.scratch_space();
+    auto& qs=scratch->scratch;
+    auto pq=qs.pq_scratch();
+    T* aligned=qs.aligned_query_T();
+    float norm=0.0f;
+    if(metric==diskann::Metric::INNER_PRODUCT || metric==diskann::Metric::COSINE) {
+        const size_t nd=metric==diskann::Metric::COSINE ? _data_dim : _data_dim-1;
+        for(size_t j=0;j<nd;++j) {
+            aligned[j]=query1[j];
+            norm+=static_cast<float>(query1[j])*static_cast<float>(query1[j]);
+        }
+        if(metric==diskann::Metric::INNER_PRODUCT)aligned[_data_dim-1]=0;
+        norm=std::sqrt(norm);
+        if(norm==0)throw std::runtime_error("zero-norm query in QShape prefix probe");
+        for(size_t j=0;j<nd;++j)aligned[j]=static_cast<T>(aligned[j]/norm);
+    } else {
+        for(size_t j=0;j<_data_dim;++j)aligned[j]=query1[j];
+    }
+    pq->initialize(this->_data_dim,aligned);
+    float* query_float=pq->aligned_query_float;
+    _pq_table.preprocess_query(pq->rotated_query);
+    float* pq_dists=pq->aligned_pqtable_dist_scratch;
+    _pq_table.populate_chunk_distances(pq->rotated_query,pq_dists);
+    auto* compressed=pq->aligned_pq_coord_scratch;
+    auto* distances=pq->aligned_dist_scratch;
+    size_t selected=0;
+    float best=std::numeric_limits<float>::max();
+    if(_qshape_prefix_default_entries) {
+        for(size_t i=0;i<_qshape_prefix_entries.size();++i) {
+            const float d=_dist_cmp_float->compare(query_float,
+                _centroid_data+_aligned_dim*i,static_cast<uint32_t>(_aligned_dim));
+            if(d<best) {best=d;selected=i;}
+        }
+    } else {
+        for(size_t i=0;i<_qshape_prefix_entries.size();++i) {
+            auto id=_qshape_prefix_entries[i];
+            diskann::aggregate_coords(&id,1,this->data,this->_n_chunks,compressed);
+            diskann::pq_dist_lookup(compressed,1,this->_n_chunks,pq_dists,distances);
+            if(distances[0]<best){best=distances[0];selected=i;}
+        }
+    }
+    const auto& nbrs=_qshape_prefix_neighbors[selected];
+    std::vector<std::pair<uint64_t,uint64_t>> regions;
+    if(!nbrs.empty()) {
+        diskann::aggregate_coords(nbrs.data(),nbrs.size(),this->data,this->_n_chunks,compressed);
+        diskann::pq_dist_lookup(compressed,nbrs.size(),this->_n_chunks,pq_dists,distances);
+        std::vector<std::pair<float,uint32_t>> ranked;
+        ranked.reserve(nbrs.size());
+        for(size_t i=0;i<nbrs.size();++i)ranked.emplace_back(distances[i],nbrs[i]);
+        const size_t take=std::min<size_t>(prefix_width,ranked.size());
+        std::partial_sort(ranked.begin(),ranked.begin()+take,ranked.end());
+        const uint64_t len=(_nnodes_per_sector>0?1:DIV_ROUND_UP(_max_node_len,defaults::SECTOR_LEN))
+                           *defaults::SECTOR_LEN;
+        for(size_t i=0;i<take;++i)
+            regions.emplace_back(get_node_sector(ranked[i].second)*defaults::SECTOR_LEN,len);
+    }
+    return {_qshape_prefix_entries[selected],std::move(regions)};
+}
+
 template <typename T, typename LabelT> void PQFlashIndex<T, LabelT>::load_cache_list(std::vector<uint32_t> &node_list)
 {
     diskann::cout << "Loading the cache list into memory.." << std::flush;
