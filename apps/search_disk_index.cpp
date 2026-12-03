@@ -4,6 +4,7 @@
 #include "common_includes.h"
 #include "qshape/baseline.h"
 #include "qshape/query_grouping.h"
+#include "qshape/beam_prefix_grouping.h"
 #include "qshape/query_scheduler.h"
 #include <boost/program_options.hpp>
 
@@ -231,7 +232,17 @@ int search_disk_index(diskann::Metric &metric, const std::string &index_path_pre
         const auto grouping_start = qshape::config().enabled ? qshape::now_ns() : 0;
         if(qshape::config().enabled) {
             const auto metric_name = metric == diskann::Metric::L2 ? "l2" : (metric == diskann::Metric::COSINE ? "cosine" : "mips");
-            grouping = qshape::group_queries(query,query_num,query_dim,query_aligned_dim,qshape::grouping_config(),metric_name);
+            if(qshape::grouping_config().policy=="bplg") {
+                if(filtered_search)throw std::runtime_error("BPLG entry override is not supported with filtered search");
+                _pFlashIndex->prepare_qshape_prefix_entries(qshape::grouping_config().entry_file);
+                grouping=qshape::group_beam_prefix(query_num,qshape::grouping_config(),[&](uint32_t id){
+                    auto probed=_pFlashIndex->probe_qshape_prefix(query+size_t(id)*query_aligned_dim,
+                        qshape::grouping_config().prefix_width);
+                    return qshape::BeamPrefixRecord{probed.first,std::move(probed.second)};
+                });
+            } else {
+                grouping = qshape::group_queries(query,query_num,query_dim,query_aligned_dim,qshape::grouping_config(),metric_name);
+            }
         }
         const auto grouping_ns = qshape::config().enabled ? qshape::now_ns()-grouping_start : 0;
         const bool group_aware=qshape::config().enabled && qshape::scheduler_config().policy=="group-aware";
@@ -243,7 +254,8 @@ int search_disk_index(diskann::Metric &metric, const std::string &index_path_pre
         {
             const int64_t i = qshape::config().enabled ? grouping.order[pos] : pos;
             auto* record = qshape::config().enabled ? &records[i] : nullptr;
-            if(record) { record->id=i; record->execution_id=pos; record->group_id=pos/qshape::grouping_config().group_size; record->thread=omp_get_thread_num(); record->dispatch_ns=dispatch_ns; record->scheduler_ns=take_ns; }
+            if(record) { record->id=i; record->execution_id=pos; record->group_id=pos/qshape::grouping_config().group_size; record->thread=omp_get_thread_num(); record->dispatch_ns=dispatch_ns; record->scheduler_ns=take_ns;
+                if(!grouping.entry_ids.empty())record->entry_override=grouping.entry_ids[i]; }
             qshape::Scope scope(record);
             if (!filtered_search)
             {
@@ -436,7 +448,10 @@ int main(int argc, char **argv)
         optional_configs.add_options()("qshape-beam-trace",po::value<bool>(&qshape::config().beam_trace)->default_value(false),"Capture first-hop candidate prefix and exact node reads (diagnostic only)");
         optional_configs.add_options()("qshape-beam-prefix-limit",po::value<uint32_t>(&qshape::config().beam_prefix_limit)->default_value(16),"Maximum first-hop candidates captured per query");
         optional_configs.add_options()("qshape-output-prefix", po::value<std::string>(&qshape::config().prefix)->default_value("qshape"), "Output prefix");
-        optional_configs.add_options()("qshape-grouping",po::value<std::string>(&qshape::grouping_config().policy)->default_value("original"),"original/random/similarity/oracle");
+        optional_configs.add_options()("qshape-grouping",po::value<std::string>(&qshape::grouping_config().policy)->default_value("original"),"original/random/similarity/oracle/bplg");
+        optional_configs.add_options()("qshape-prefix-width",po::value<uint32_t>(&qshape::grouping_config().prefix_width)->default_value(4),"BPLG top candidate regions per query");
+        optional_configs.add_options()("qshape-entry-file",po::value<std::string>(&qshape::grouping_config().entry_file)->default_value(""),"Optional text file with BPLG entry node IDs; empty retains index medoids");
+        optional_configs.add_options()("qshape-second-anchor",po::value<bool>(&qshape::grouping_config().second_anchor)->default_value(true),"Subdivide oversized BPLG first-anchor buckets");
         optional_configs.add_options()("qshape-group-size",po::value<uint32_t>(&qshape::grouping_config().group_size)->default_value(256),"Logical group size");
         optional_configs.add_options()("qshape-candidate-pool",po::value<uint32_t>(&qshape::grouping_config().candidate_pool)->default_value(512),"Bounded candidate pool");
         optional_configs.add_options()("qshape-seed",po::value<uint32_t>(&qshape::grouping_config().seed)->default_value(42),"Random seed");
@@ -481,8 +496,8 @@ int main(int argc, char **argv)
         if(!qshape::scheduler_config().lookahead)throw std::runtime_error("invalid scheduler lookahead");
         if(qshape::scheduler_config().policy!="reorder"&&!qshape::config().enabled)throw std::runtime_error("scheduler requires qshape-enable");
         const auto& gc=qshape::grouping_config();
-        if(gc.policy!="original" && gc.policy!="random" && gc.policy!="similarity" && gc.policy!="oracle") throw std::runtime_error("invalid grouping policy");
-        if(!gc.group_size || !gc.candidate_pool || (gc.policy=="similarity" && gc.candidate_pool<gc.group_size-1)) throw std::runtime_error("invalid grouping size/pool");
+        if(gc.policy!="original" && gc.policy!="random" && gc.policy!="similarity" && gc.policy!="oracle" && gc.policy!="bplg") throw std::runtime_error("invalid grouping policy");
+        if(!gc.group_size || !gc.candidate_pool || !gc.prefix_width || (gc.policy=="similarity" && gc.candidate_pool<gc.group_size-1)) throw std::runtime_error("invalid grouping size/pool/prefix width");
         if(gc.policy!="original" && !qshape::config().enabled) throw std::runtime_error("grouping requires qshape-enable");
         if(gc.policy=="oracle" && gc.oracle_file.empty()) throw std::runtime_error("oracle requires permutation file");
         if(qshape::config().trace && !qshape::config().enabled) throw std::runtime_error("trace requires qshape-enable");
