@@ -75,7 +75,7 @@ export INDEX=/mnt/gds/datasets/ANN/sift_1M/index
 export QUERIES=/mnt/gds/datasets/ANN/sift_1M/query.fbin
 export GT=/mnt/gds/datasets/ANN/sift_1M/groundtruth.bin
 export OUT=/mnt/gds/cwd_test/beam_prefix
-mkdir -p "$OUT"
+mkdir -p "$OUT/trace" "$OUT/actual" "$OUT/online"
 
 These INDEX/QUERIES/GT are placeholders: replace them with real verified files.
 INDEX must be the index *prefix*, not necessarily the _disk.index filename.
@@ -220,7 +220,7 @@ index medoid:
   --qshape-frequency-budget 524288 --qshape-ready-budget 16777216 \
   --qshape-output-prefix "$OUT/online/bplg"
 
-The existing grouping CSV includes the ENTIRE preparation phase (entry-neighborhood
+The online BPLG run also writes *_beam_entries.csv (query ID, chosen entry ID,\nexecution position and group ID) and *_beam_options.csv. These are the evidence\nneeded to separate entry re-selection from pure query reordering.\n\nThe existing grouping CSV includes the ENTIRE preparation phase (entry-neighborhood
 preload, PQ probes, anchor grouping). Compare e2e_qps, not just search-loop QPS.
 
 Optional multi-entry experiment:
