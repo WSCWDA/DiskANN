@@ -8,6 +8,8 @@
 #include "pq.h"
 #include "pq_scratch.h"
 #include "pq_flash_index.h"
+#include <fstream>
+#include <stdexcept>
 #include "cosine_similarity.h"
 
 #ifdef _WINDOWS
@@ -1472,7 +1474,10 @@ void PQFlashIndex<T, LabelT>::cached_beam_search(const T *query1, const uint64_t
     float best_dist = (std::numeric_limits<float>::max)();
     if (!use_filter)
     {
-        for (uint64_t cur_m = 0; cur_m < _num_medoids; cur_m++)
+        if(auto* q=qshape::current(); q && q->entry_override!=UINT32_MAX) {
+            if(q->entry_override>=_num_points)throw std::runtime_error("QShape entry ID out of range");
+            best_medoid=q->entry_override;
+        } else for (uint64_t cur_m = 0; cur_m < _num_medoids; cur_m++)
         {
             float cur_expanded_dist =
                 _dist_cmp_float->compare(query_float, _centroid_data + _aligned_dim * cur_m, (uint32_t)_aligned_dim);
