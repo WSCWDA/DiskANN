@@ -1,4 +1,5 @@
 #include "qshape/beam_prefix_grouping.h"
+#include "qshape/query_scheduler.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
@@ -37,6 +38,15 @@ int main() {
     assert((a.order[2]==2 || a.order[2]==3));
     assert((a.order[3]==2 || a.order[3]==3));
     assert(a.order[4]==4 && a.order[5]==5);
+
+    // The scheduler must preserve variable-length entry/anchor groups.
+    qshape::GroupScheduler scheduler(input.size(),cfg.group_size,4,a.group_offsets);
+    for(size_t i=0;i<input.size();++i) {
+        const auto pos=scheduler.take();
+        assert(pos==i);
+        scheduler.done(a.group_ids[pos]);
+    }
+    assert(scheduler.take()==qshape::GroupScheduler::none());
 
     // All entries, and even empty candidate lists, remain valid.
     input[0].regions.clear();
