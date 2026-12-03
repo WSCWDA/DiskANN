@@ -433,6 +433,8 @@ int main(int argc, char **argv)
         optional_configs.add_options()("qshape-inflight-budget",po::value<uint64_t>(&qshape::config().inflight_budget)->default_value(67108864),"Shared payload byte budget");
         optional_configs.add_options()("qshape-enable", po::value<bool>(&qshape::config().enabled)->default_value(false), "Enable P0 counters");
         optional_configs.add_options()("qshape-trace", po::value<bool>(&qshape::config().trace)->default_value(false), "Enable IO trace");
+        optional_configs.add_options()("qshape-beam-trace",po::value<bool>(&qshape::config().beam_trace)->default_value(false),"Capture first-hop candidate prefix and exact node reads (diagnostic only)");
+        optional_configs.add_options()("qshape-beam-prefix-limit",po::value<uint32_t>(&qshape::config().beam_prefix_limit)->default_value(16),"Maximum first-hop candidates captured per query");
         optional_configs.add_options()("qshape-output-prefix", po::value<std::string>(&qshape::config().prefix)->default_value("qshape"), "Output prefix");
         optional_configs.add_options()("qshape-grouping",po::value<std::string>(&qshape::grouping_config().policy)->default_value("original"),"original/random/similarity/oracle");
         optional_configs.add_options()("qshape-group-size",po::value<uint32_t>(&qshape::grouping_config().group_size)->default_value(256),"Logical group size");
@@ -484,6 +486,7 @@ int main(int argc, char **argv)
         if(gc.policy!="original" && !qshape::config().enabled) throw std::runtime_error("grouping requires qshape-enable");
         if(gc.policy=="oracle" && gc.oracle_file.empty()) throw std::runtime_error("oracle requires permutation file");
         if(qshape::config().trace && !qshape::config().enabled) throw std::runtime_error("trace requires qshape-enable");
+        if(qshape::config().beam_trace && (!qshape::config().enabled || !qshape::config().beam_prefix_limit || Lvec.size()!=1)) throw std::runtime_error("beam trace requires QShape, positive prefix limit, and single L");
 #ifdef _WINDOWS
         if(qshape::config().enabled) throw std::runtime_error("QShape P0 is Linux only");
 #endif
