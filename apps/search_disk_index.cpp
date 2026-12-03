@@ -316,6 +316,22 @@ int search_disk_index(diskann::Metric &metric, const std::string &index_path_pre
             so<<"scheduler,lookahead,init_ns,worker_scheduler_ns,distance_ns,ranking_ns,maintenance_ns\n"
               <<qshape::scheduler_config().policy<<','<<qshape::scheduler_config().lookahead<<','<<scheduler_init_ns<<','<<cost<<','<<grouping.distance_ns<<','<<grouping.ranking_ns<<','<<grouping.maintenance_ns<<'\n';
             if(!so)throw std::runtime_error("scheduler output failed");
+            if(!grouping.entry_ids.empty()) {
+                std::ofstream entries(prefix+"_beam_entries.csv");
+                entries<<"query_id,entry_id,execution_id,group_id\n";
+                for(size_t pos=0;pos<grouping.order.size();++pos) {
+                    const auto qid=grouping.order[pos];
+                    entries<<qid<<','<<grouping.entry_ids[qid]<<','<<pos<<','
+                           <<pos/qshape::grouping_config().group_size<<'\n';
+                }
+                if(!entries)throw std::runtime_error("BPLG entries output failed");
+                std::ofstream options(prefix+"_beam_options.csv");
+                options<<"prefix_width,second_anchor,entry_file,grouping_ns\n";
+                options<<qshape::grouping_config().prefix_width<<','
+                       <<(qshape::grouping_config().second_anchor?1:0)<<','
+                       <<qshape::grouping_config().entry_file<<','<<grouping_ns<<'\n';
+                if(!options)throw std::runtime_error("BPLG options output failed");
+            }
         }
 
         diskann::convert_types<uint64_t, uint32_t>(query_result_ids_64.data(), query_result_ids[test_id].data(),
