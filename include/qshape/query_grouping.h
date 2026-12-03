@@ -19,7 +19,7 @@ struct GroupingConfig {
  std::string entry_file;
 };
 inline GroupingConfig& grouping_config(){ static GroupingConfig c; return c; }
-struct GroupingResult { std::vector<uint32_t> order, entry_ids; uint64_t comparisons=0,distance_ns=0,ranking_ns=0,maintenance_ns=0; };
+struct GroupingResult { std::vector<uint32_t> order, entry_ids, group_ids; std::vector<size_t> group_offsets; uint64_t comparisons=0,distance_ns=0,ranking_ns=0,maintenance_ns=0; };
 template<class T>
 GroupingResult group_queries(const T* data,size_t n,size_t dim,size_t stride,
  const GroupingConfig& c,const std::string& metric) {
