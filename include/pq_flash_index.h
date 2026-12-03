@@ -109,6 +109,11 @@ template <typename T, typename LabelT = uint32_t> class PQFlashIndex
     DISKANN_DLLEXPORT uint64_t get_num_points();
     DISKANN_DLLEXPORT uint64_t get_max_degree();
 
+    // BPLG: preload candidate entry neighborhoods once; per-query probe is DRAM-only.
+    DISKANN_DLLEXPORT void prepare_qshape_prefix_entries(const std::string &entry_file);
+    DISKANN_DLLEXPORT std::pair<uint32_t, std::vector<std::pair<uint64_t,uint64_t>>>
+        probe_qshape_prefix(const T *query, uint32_t prefix_width);
+
   protected:
     DISKANN_DLLEXPORT void use_medoids_data_as_centroids();
     DISKANN_DLLEXPORT void setup_thread_data(uint64_t nthreads, uint64_t visited_reserve = 4096);
@@ -198,6 +203,9 @@ template <typename T, typename LabelT = uint32_t> class PQFlashIndex
 
     // graph has one entry point by default,
     // we can optionally have multiple starting points
+    std::vector<uint32_t> _qshape_prefix_entries;
+    std::vector<std::vector<uint32_t>> _qshape_prefix_neighbors;
+    bool _qshape_prefix_default_entries = true;
     uint32_t *_medoids = nullptr;
     // defaults to 1
     size_t _num_medoids;
