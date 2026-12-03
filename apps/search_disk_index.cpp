@@ -232,7 +232,16 @@ int search_disk_index(diskann::Metric &metric, const std::string &index_path_pre
         const auto grouping_start = qshape::config().enabled ? qshape::now_ns() : 0;
         if(qshape::config().enabled) {
             const auto metric_name = metric == diskann::Metric::L2 ? "l2" : (metric == diskann::Metric::COSINE ? "cosine" : "mips");
-            if(qshape::grouping_config().policy=="bplg") {
+            if(qshape::grouping_config().policy=="nearest-entry") {
+                if(filtered_search) throw std::runtime_error("nearest-entry does not support filtered search");
+                _pFlashIndex->prepare_qshape_prefix_entries(qshape::grouping_config().entry_file);
+                auto cfg=qshape::grouping_config();
+                cfg.policy="original";
+                grouping=qshape::group_queries(query,query_num,query_dim,query_aligned_dim,cfg,metric_name);
+                grouping.entry_ids.resize(query_num);
+                for(size_t id=0;id<query_num;++id)
+                    grouping.entry_ids[id]=_pFlashIndex->probe_qshape_prefix(query+id*query_aligned_dim,1).first;
+            } else if(qshape::grouping_config().policy=="bplg") {
                 if(filtered_search)throw std::runtime_error("BPLG entry override is not supported with filtered search");
                 _pFlashIndex->prepare_qshape_prefix_entries(qshape::grouping_config().entry_file);
                 grouping=qshape::group_beam_prefix(query_num,qshape::grouping_config(),[&](uint32_t id){
@@ -364,6 +373,14 @@ int search_disk_index(diskann::Metric &metric, const std::string &index_path_pre
             best_recall = std::max(recall, best_recall);
         }
 
+        if(qshape::config().enabled) {
+            std::ofstream metrics(qshape::config().prefix+"_L"+std::to_string(L)+"_entry_metrics.csv");
+            uint64_t hops=0;
+            for(size_t i=0;i<query_num;++i) hops+=stats[i].n_hops;
+            metrics<<"queries,L,recall,mean_io_rounds,mean_ios,search_qps,preparation_ns\n"
+                   <<query_num<<','<<L<<','<<recall<<','<<double(hops)/query_num<<','<<mean_ios<<','<<qps<<','<<grouping_ns<<'\n';
+            if(!metrics) throw std::runtime_error("entry metrics output failed");
+        }
         diskann::cout << std::setw(6) << L << std::setw(12) << optimized_beamwidth << std::setw(16) << qps
                       << std::setw(16) << mean_latency << std::setw(16) << latency_999 << std::setw(16) << mean_ios
                       << std::setw(16) << mean_io_us << std::setw(16) << mean_cpuus;
@@ -468,7 +485,7 @@ int main(int argc, char **argv)
         optional_configs.add_options()("qshape-beam-trace",po::value<bool>(&qshape::config().beam_trace)->default_value(false),"Capture first-hop candidate prefix and exact node reads (diagnostic only)");
         optional_configs.add_options()("qshape-beam-prefix-limit",po::value<uint32_t>(&qshape::config().beam_prefix_limit)->default_value(16),"Maximum first-hop candidates captured per query");
         optional_configs.add_options()("qshape-output-prefix", po::value<std::string>(&qshape::config().prefix)->default_value("qshape"), "Output prefix");
-        optional_configs.add_options()("qshape-grouping",po::value<std::string>(&qshape::grouping_config().policy)->default_value("original"),"original/random/similarity/oracle/bplg");
+        optional_configs.add_options()("qshape-grouping",po::value<std::string>(&qshape::grouping_config().policy)->default_value("original"),"original/random/similarity/oracle/bplg/nearest-entry");
         optional_configs.add_options()("qshape-prefix-width",po::value<uint32_t>(&qshape::grouping_config().prefix_width)->default_value(4),"BPLG top candidate regions per query");
         optional_configs.add_options()("qshape-entry-file",po::value<std::string>(&qshape::grouping_config().entry_file)->default_value(""),"Optional text file with BPLG entry node IDs; empty retains index medoids");
         optional_configs.add_options()("qshape-second-anchor",po::value<bool>(&qshape::grouping_config().second_anchor)->default_value(true),"Subdivide oversized BPLG first-anchor buckets");
@@ -516,7 +533,7 @@ int main(int argc, char **argv)
         if(!qshape::scheduler_config().lookahead)throw std::runtime_error("invalid scheduler lookahead");
         if(qshape::scheduler_config().policy!="reorder"&&!qshape::config().enabled)throw std::runtime_error("scheduler requires qshape-enable");
         const auto& gc=qshape::grouping_config();
-        if(gc.policy!="original" && gc.policy!="random" && gc.policy!="similarity" && gc.policy!="oracle" && gc.policy!="bplg") throw std::runtime_error("invalid grouping policy");
+        if(gc.policy!="original" && gc.policy!="random" && gc.policy!="similarity" && gc.policy!="oracle" && gc.policy!="bplg" && gc.policy!="nearest-entry") throw std::runtime_error("invalid grouping policy");
         if(!gc.group_size || !gc.candidate_pool || !gc.prefix_width || (gc.policy=="similarity" && gc.candidate_pool<gc.group_size-1)) throw std::runtime_error("invalid grouping size/pool/prefix width");
         if(gc.policy!="original" && !qshape::config().enabled) throw std::runtime_error("grouping requires qshape-enable");
         if(gc.policy=="oracle" && gc.oracle_file.empty()) throw std::runtime_error("oracle requires permutation file");
