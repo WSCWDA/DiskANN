@@ -55,8 +55,7 @@ class TestBeamPrefix(unittest.TestCase):
         order = generate_order(self.data, "region-prefix", 2, 42, False)
         self.assertEqual(order[:4], [0, 1, 2, 3])
         self.assertEqual(set(order[-2:]), {4, 5})
-        self.assertAlmostEqual(group_overlap(order, self.data, 2), 0.5 * 5 / 6 + 0.25 / 6,
-                               delta=0.5)  # overlap is nonzero, not a claimed speedup
+        self.assertAlmostEqual(group_overlap(order, self.data, 2), 5.0 / 12.0)
 
     def test_demand_driven_anchor_and_no_leakage(self):
         before = generate_order(self.data, "region-anchor", 2, 42, True)
