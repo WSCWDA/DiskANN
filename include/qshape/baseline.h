@@ -9,14 +9,21 @@
 #include <vector>
 namespace qshape {
 inline uint64_t now_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-struct Config { bool frequency_shadow=false; bool enabled=false, trace=false; std::string sharing="off", hash_policy="mixed"; bool shard_stats=false, breakdown=false, reuse_stats=false; uint64_t inflight_budget=67108864; std::string retention="none", frequency_mode="exact"; uint64_t frequency_budget=1048576,frequency_depth=4; uint64_t ready_budget=16777216, ready_ttl_us=5000; bool ready_stats=false, region_trace=false; uint64_t region_event_limit=4096; std::string prefix="qshape"; };
+struct Config { bool frequency_shadow=false; bool enabled=false, trace=false, beam_trace=false; uint32_t beam_prefix_limit=16; std::string sharing="off", hash_policy="mixed"; bool shard_stats=false, breakdown=false, reuse_stats=false; uint64_t inflight_budget=67108864; std::string retention="none", frequency_mode="exact"; uint64_t frequency_budget=1048576,frequency_depth=4; uint64_t ready_budget=16777216, ready_ttl_us=5000; bool ready_stats=false, region_trace=false; uint64_t region_event_limit=4096; std::string prefix="qshape"; };
 inline Config& config() { static Config c; return c; }
 struct Event { uint64_t id, offset, length, time; int64_t result; const char* kind; };
+struct BeamPrefixCandidate { uint32_t rank=0,node_id=0; uint64_t offset=0,length=0; float pq_distance=0; };
+struct BeamNodeRead { uint32_t round=0,rank=0,node_id=0; uint64_t offset=0,length=0; };
 struct ShardStats {uint64_t lookups=0,owners=0,joins=0,publishes=0,wait_ns=0,hold_ns=0;};
 struct ReuseSample {uint64_t gap,offset,length,previous_query,previous_group;};
 struct RegionEvent {uint64_t offset,length,time,owner,life; const char* kind;};
 struct Query {
  ShadowStats shadow;
+ uint32_t beam_entry_id=0;
+ uint32_t entry_override=UINT32_MAX;
+ bool beam_prefix_seen=false;
+ std::vector<BeamPrefixCandidate> beam_prefix;
+ std::vector<BeamNodeRead> beam_reads;
  uint64_t region_next=0,region_dropped=0;
  std::vector<RegionEvent> regions;
  void region(uint64_t off,uint64_t len,const char* kind,uint64_t owner,uint64_t life) noexcept {
@@ -96,6 +103,18 @@ inline void write(const std::vector<Query>& qs,const std::string& prefix,uint64_
    for(const auto& e:q.regions)f<<q.id<<','<<q.group_id<<','<<seq++<<','<<e.offset<<','<<e.length<<','<<e.time<<','<<e.owner<<','<<e.life<<','<<e.kind<<'\n';
   }
   if(!f||!m)throw std::runtime_error("region output failed");
+ }
+ if(config().beam_trace) {
+  std::ofstream meta(prefix+"_beam_meta.csv"), pref(prefix+"_beam_prefix.csv"), reads(prefix+"_beam_reads.csv");
+  meta<<"query_id,entry_id,prefix_captured,prefix_count,read_count\n";
+  pref<<"query_id,entry_id,rank,node_id,offset,length,pq_distance\n";
+  reads<<"query_id,round_id,rank,node_id,offset,length\n";
+  for(const auto& q:qs){
+   meta<<q.id<<','<<q.beam_entry_id<<','<<(q.beam_prefix_seen?1:0)<<','<<q.beam_prefix.size()<<','<<q.beam_reads.size()<<'\n';
+   for(const auto& p:q.beam_prefix)pref<<q.id<<','<<q.beam_entry_id<<','<<p.rank<<','<<p.node_id<<','<<p.offset<<','<<p.length<<','<<p.pq_distance<<'\n';
+   for(const auto& r:q.beam_reads)reads<<q.id<<','<<r.round<<','<<r.rank<<','<<r.node_id<<','<<r.offset<<','<<r.length<<'\n';
+  }
+  if(!meta||!pref||!reads)throw std::runtime_error("QShape beam trace output failed");
  }
  if(config().trace) {
   std::ofstream io(prefix+"_io.csv");

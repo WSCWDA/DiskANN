@@ -1,0 +1,27 @@
+name: QShape BPLG regression
+on:
+  push:
+    branches: [QShape]
+    paths:
+      - "include/qshape/**"
+      - "scripts/qshape/beam_prefix_group.py"
+      - "scripts/qshape/analyze_beam_prefix.py"
+      - "tests/qshape/test_beam_prefix*"
+      - ".github/workflows/qshape-bplg.yml"
+  workflow_dispatch:
+
+jobs:
+  regression:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python 3.8+ regression
+        run: |
+          python3 --version
+          python3 -m unittest discover -s tests/qshape -p 'test_beam_prefix.py' -v
+      - name: C++17 BPLG grouping regression
+        run: |
+          g++ --version
+          g++ -std=c++17 -O2 -pthread -Iinclude \
+            tests/qshape/test_beam_prefix_grouping.cpp -o /tmp/test_beam_prefix_grouping
+          /tmp/test_beam_prefix_grouping
