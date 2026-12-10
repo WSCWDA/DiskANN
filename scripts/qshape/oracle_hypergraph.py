@@ -40,21 +40,104 @@ def repair(groups, nodes, B):
             counts[b][v]+=1
         moves+=1
 
+# def partition(ids, edges, weights, B, seed, threads):
+#     import mtkahypar as mt
+#     mt.initialize(threads)
+#     mt.set_seed(seed)
+#     ctx = mt.Context()
+#     ctx.loadPreset(mt.PresetType.DEFAULT)
+#     k = (len(ids)+B-1)//B
+#     ctx.setPartitioningParameters(k, 0.03, mt.Objective.KM1)
+#     if k==1 or not edges:
+#         return [ids[i:i+B] for i in range(0,len(ids),B)]
+#     hg = mt.Hypergraph(ctx,len(ids),len(edges),edges,[1]*len(ids),weights)
+#     phg = hg.partition(ctx)
+#     groups = [[] for _ in range(k)]
+#     for i,q in enumerate(ids):
+#         groups[phg.blockID(i)].append(q)
+#     return groups
+
+
 def partition(ids, edges, weights, B, seed, threads):
     import mtkahypar as mt
-    mt.initialize(threads)
+    import tempfile
+    from pathlib import Path
+
+    n = len(ids)
+    k = (n + B - 1) // B
+
+    # Trivial cases
+    if k == 1 or not edges:
+        return [
+            ids[i:i + B]
+            for i in range(0, n, B)
+        ]
+
+    # Initialize Mt-KaHyPar
+    mtk = mt.initialize(threads)
     mt.set_seed(seed)
-    ctx = mt.Context()
-    ctx.loadPreset(mt.PresetType.DEFAULT)
-    k = (len(ids)+B-1)//B
-    ctx.setPartitioningParameters(k, 0.03, mt.Objective.KM1)
-    if k==1 or not edges:
-        return [ids[i:i+B] for i in range(0,len(ids),B)]
-    hg = mt.Hypergraph(ctx,len(ids),len(edges),edges,[1]*len(ids),weights)
-    phg = hg.partition(ctx)
+
+    # Create partitioning context
+    ctx = mtk.context_from_preset(
+        mt.PresetType.DEFAULT
+    )
+
+    ctx.set_partitioning_parameters(
+        k,
+        0.03,
+        mt.Objective.KM1
+    )
+
+    ctx.logging = False
+
+    # Export weighted hMetis hypergraph
+    with tempfile.TemporaryDirectory(
+        prefix="oracle_hg_"
+    ) as tmpdir:
+
+        path = Path(tmpdir) / "query.hgr"
+
+        with path.open("w") as f:
+            # fmt=1: weighted hyperedges
+            f.write(f"{len(edges)} {n} 1\n")
+
+            for edge, weight in zip(edges, weights):
+                pins = " ".join(
+                    str(v + 1) for v in edge
+                )
+
+                f.write(f"{weight} {pins}\n")
+
+        # Load and partition
+        hg = mtk.hypergraph_from_file(
+            str(path), ctx
+        )
+
+        phg = hg.partition(ctx)
+
+        labels = [
+            phg.block_id(i)
+            for i in range(n)
+        ]
+
+        # Independently verify weighted KM1
+        expected_km1 = km1(
+            edges, weights, labels
+        )
+
+        if phg.km1() != expected_km1:
+            raise RuntimeError(
+                f"KM1 mismatch: "
+                f"solver={phg.km1()}, "
+                f"expected={expected_km1}"
+            )
+
+    # Decode partition
     groups = [[] for _ in range(k)]
-    for i,q in enumerate(ids):
-        groups[phg.blockID(i)].append(q)
+
+    for i, q in enumerate(ids):
+        groups[labels[i]].append(q)
+
     return groups
 
 def refine(groups,nodes,inverted,rounds,seconds,seed):
