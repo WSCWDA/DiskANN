@@ -7,6 +7,7 @@
 #include "pq.h"
 #include "pq_scratch.h"
 #include "pq_flash_index.h"
+#include <stdexcept>
 #include "cosine_similarity.h"
 #ifdef DISKANN_IO_BENCH
 #include "io_bench/node_trace.h"
@@ -205,6 +206,27 @@ std::vector<bool> PQFlashIndex<T, LabelT>::read_nodes(const std::vector<uint32_t
     aligned_free(buf);
 
     return retval;
+}
+
+
+template <typename T, typename LabelT>
+void PQFlashIndex<T, LabelT>::set_entry_pool(const std::vector<uint32_t> &node_ids)
+{
+    if (node_ids.empty())
+        throw std::invalid_argument("Nearest-PQ entry pool must not be empty");
+    if (node_ids.size() > 65536)
+        throw std::invalid_argument("Nearest-PQ entry pool exceeds 65536 IDs");
+    tsl::robin_set<uint32_t> seen;
+    for (uint32_t id : node_ids)
+    {
+        if (id >= _num_points || (_num_frozen_points == 1 && id == _frozen_location))
+            throw std::invalid_argument("Invalid or frozen node ID in entry pool: " + std::to_string(id));
+        if (!seen.insert(id).second)
+            throw std::invalid_argument("Duplicate node ID in entry pool: " + std::to_string(id));
+    }
+    _nearest_entry_pool = node_ids;
+    diskann::cout << "Nearest-PQ entry routing enabled: " << _nearest_entry_pool.size()
+                  << " candidate nodes" << std::endl;
 }
 
 template <typename T, typename LabelT> void PQFlashIndex<T, LabelT>::load_cache_list(std::vector<uint32_t> &node_list)
@@ -1363,9 +1385,27 @@ void PQFlashIndex<T, LabelT>::cached_beam_search(const T *query1, const uint64_t
     retset.reserve(l_search);
     std::vector<Neighbor> &full_retset = query_scratch->full_retset;
 
+    Timer entry_selection_timer;
     uint32_t best_medoid = 0;
     float best_dist = (std::numeric_limits<float>::max)();
-    if (!use_filter)
+    if (!use_filter && !_nearest_entry_pool.empty())
+    {
+        // Reuse the query-PQ lookup table; avoid fixed-size neighbor scratch.
+        for (uint32_t candidate : _nearest_entry_pool)
+        {
+            const uint8_t *codes = this->data + static_cast<size_t>(candidate) * _n_chunks;
+            float approx_dist = 0.0f;
+            for (size_t chunk = 0; chunk < _n_chunks; ++chunk)
+                approx_dist += pq_dists[chunk * 256 + codes[chunk]];
+            if (approx_dist < best_dist ||
+                (approx_dist == best_dist && candidate < best_medoid))
+            {
+                best_dist = approx_dist;
+                best_medoid = candidate;
+            }
+        }
+    }
+    else if (!use_filter)
     {
         for (uint64_t cur_m = 0; cur_m < _num_medoids; cur_m++)
         {
@@ -1402,6 +1442,14 @@ void PQFlashIndex<T, LabelT>::cached_beam_search(const T *query1, const uint64_t
         }
     }
 
+    if (stats != nullptr)
+    {
+        stats->entry_selection_us = static_cast<float>(entry_selection_timer.elapsed());
+        stats->entry_id = best_medoid;
+        stats->entry_candidates = static_cast<uint32_t>(
+            !use_filter && !_nearest_entry_pool.empty() ? _nearest_entry_pool.size() :
+            (use_filter ? 0 : _num_medoids));
+    }
     compute_dists(&best_medoid, 1, dist_scratch);
     retset.insert(Neighbor(best_medoid, dist_scratch[0]));
     visited.insert(best_medoid);

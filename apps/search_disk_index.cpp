@@ -3,6 +3,9 @@
 
 #include "common_includes.h"
 #include <boost/program_options.hpp>
+#include <fstream>
+#include <limits>
+#include <stdexcept>
 
 #include "index.h"
 #include "disk_utils.h"
@@ -64,7 +67,9 @@ int search_disk_index(diskann::Metric &metric, const std::string &index_path_pre
                       const uint32_t num_threads, const uint32_t recall_at, const uint32_t beamwidth,
                       const uint32_t num_nodes_to_cache, const uint32_t search_io_limit,
                       const std::vector<uint32_t> &Lvec, const float fail_if_recall_below,
-                      const std::vector<std::string> &query_filters, const bool use_reorder_data = false)
+                      const std::vector<std::string> &query_filters, const bool use_reorder_data = false,
+                      const std::string &entry_mode = "medoid", const std::string &entry_pool_file = "",
+                      const std::string &entry_selection_csv = "")
 {
     diskann::cout << "Search parameters: #threads: " << num_threads << ", ";
     if (beamwidth <= 0)
@@ -132,6 +137,33 @@ int search_disk_index(diskann::Metric &metric, const std::string &index_path_pre
     if (res != 0)
     {
         return res;
+    }
+
+    if (entry_mode == "nearest_pq")
+    {
+        if (filtered_search)
+            throw std::invalid_argument("nearest_pq is not supported for filtered search");
+        std::ifstream pool(entry_pool_file);
+        if (!pool)
+            throw std::runtime_error("Cannot open entry pool file: " + entry_pool_file);
+        std::vector<uint32_t> ids;
+        std::string line;
+        while (std::getline(pool, line))
+        {
+            if (line.find_first_not_of(" \t\r") == std::string::npos)
+                continue;
+            size_t used = 0;
+            const auto value = std::stoull(line, &used, 10);
+            if (value > std::numeric_limits<uint32_t>::max() ||
+                line.find_first_not_of(" \t\r", used) != std::string::npos)
+                throw std::invalid_argument("Invalid node ID in entry pool: " + line);
+            ids.push_back(static_cast<uint32_t>(value));
+            if (ids.size() > 65536)
+                throw std::invalid_argument("Too many entry IDs (max 65536)");
+        }
+        if (!pool.eof())
+            throw std::runtime_error("Error reading entry pool: " + entry_pool_file);
+        _pFlashIndex->set_entry_pool(ids);
     }
 
     std::vector<uint32_t> node_list;
@@ -328,6 +360,22 @@ int search_disk_index(diskann::Metric &metric, const std::string &index_path_pre
                         << qps << '\n';
         }
 #endif
+        if (!entry_selection_csv.empty())
+        {
+            std::ifstream existing(entry_selection_csv);
+            const bool write_header = !existing.good() ||
+                                      existing.peek() == std::ifstream::traits_type::eof();
+            std::ofstream out(entry_selection_csv, std::ios::app);
+            if (!out)
+                throw std::runtime_error("Cannot open entry selection CSV: " + entry_selection_csv);
+            if (write_header)
+                out << "query_id,L,entry_id,entry_candidates,entry_selection_us,io_requests,cache_hits,latency_us\n";
+            for (uint64_t q = 0; q < query_num; ++q)
+                out << q << ',' << L << ',' << stats[q].entry_id << ','
+                    << stats[q].entry_candidates << ',' << stats[q].entry_selection_us << ','
+                    << stats[q].n_ios << ',' << stats[q].n_cache_hits << ','
+                    << stats[q].total_us << '\n';
+        }
         delete[] stats;
     }
 
@@ -359,6 +407,7 @@ int main(int argc, char **argv)
     std::vector<uint32_t> Lvec;
     bool use_reorder_data = false;
     float fail_if_recall_below = 0.0f;
+    std::string entry_mode, entry_pool_file, entry_selection_csv;
 
     po::options_description desc{
         program_options_utils::make_program_description("search_disk_index", "Searches on-disk DiskANN indexes")};
@@ -386,6 +435,14 @@ int main(int argc, char **argv)
 
         // Optional parameters
         po::options_description optional_configs("Optional");
+        optional_configs.add_options()("entry_mode", po::value<std::string>(&entry_mode)->default_value("medoid"),
+                                       "Entry routing: medoid (original) or nearest_pq");
+        optional_configs.add_options()("entry_pool_file",
+                                       po::value<std::string>(&entry_pool_file)->default_value(""),
+                                       "Plain text candidate node IDs, one per line, required for nearest_pq");
+        optional_configs.add_options()("entry_selection_csv",
+                                       po::value<std::string>(&entry_selection_csv)->default_value(""),
+                                       "Per-query entry routing and search statistics CSV");
         optional_configs.add_options()("gt_file", po::value<std::string>(&gt_file)->default_value(std::string("null")),
                                        program_options_utils::GROUND_TRUTH_FILE_DESCRIPTION);
         optional_configs.add_options()("beamwidth,W", po::value<uint32_t>(&W)->default_value(2),
@@ -439,6 +496,17 @@ int main(int argc, char **argv)
     catch (const std::exception &ex)
     {
         std::cerr << ex.what() << '\n';
+        return -1;
+    }
+
+    if (entry_mode != "medoid" && entry_mode != "nearest_pq")
+    {
+        std::cerr << "Unsupported entry_mode: " << entry_mode << std::endl;
+        return -1;
+    }
+    if ((entry_mode == "nearest_pq") != !entry_pool_file.empty())
+    {
+        std::cerr << "entry_pool_file is required exactly when entry_mode=nearest_pq" << std::endl;
         return -1;
     }
 
@@ -500,15 +568,18 @@ int main(int argc, char **argv)
             if (data_type == std::string("float"))
                 return search_disk_index<float, uint16_t>(
                     metric, index_path_prefix, result_path_prefix, query_file, gt_file, num_threads, K, W,
-                    num_nodes_to_cache, search_io_limit, Lvec, fail_if_recall_below, query_filters, use_reorder_data);
+                    num_nodes_to_cache, search_io_limit, Lvec, fail_if_recall_below, query_filters, use_reorder_data,
+                    entry_mode, entry_pool_file, entry_selection_csv);
             else if (data_type == std::string("int8"))
                 return search_disk_index<int8_t, uint16_t>(
                     metric, index_path_prefix, result_path_prefix, query_file, gt_file, num_threads, K, W,
-                    num_nodes_to_cache, search_io_limit, Lvec, fail_if_recall_below, query_filters, use_reorder_data);
+                    num_nodes_to_cache, search_io_limit, Lvec, fail_if_recall_below, query_filters, use_reorder_data,
+                    entry_mode, entry_pool_file, entry_selection_csv);
             else if (data_type == std::string("uint8"))
                 return search_disk_index<uint8_t, uint16_t>(
                     metric, index_path_prefix, result_path_prefix, query_file, gt_file, num_threads, K, W,
-                    num_nodes_to_cache, search_io_limit, Lvec, fail_if_recall_below, query_filters, use_reorder_data);
+                    num_nodes_to_cache, search_io_limit, Lvec, fail_if_recall_below, query_filters, use_reorder_data,
+                    entry_mode, entry_pool_file, entry_selection_csv);
             else
             {
                 std::cerr << "Unsupported data type. Use float or int8 or uint8" << std::endl;
@@ -520,15 +591,18 @@ int main(int argc, char **argv)
             if (data_type == std::string("float"))
                 return search_disk_index<float>(metric, index_path_prefix, result_path_prefix, query_file, gt_file,
                                                 num_threads, K, W, num_nodes_to_cache, search_io_limit, Lvec,
-                                                fail_if_recall_below, query_filters, use_reorder_data);
+                                                fail_if_recall_below, query_filters, use_reorder_data,
+                    entry_mode, entry_pool_file, entry_selection_csv);
             else if (data_type == std::string("int8"))
                 return search_disk_index<int8_t>(metric, index_path_prefix, result_path_prefix, query_file, gt_file,
                                                  num_threads, K, W, num_nodes_to_cache, search_io_limit, Lvec,
-                                                 fail_if_recall_below, query_filters, use_reorder_data);
+                                                 fail_if_recall_below, query_filters, use_reorder_data,
+                    entry_mode, entry_pool_file, entry_selection_csv);
             else if (data_type == std::string("uint8"))
                 return search_disk_index<uint8_t>(metric, index_path_prefix, result_path_prefix, query_file, gt_file,
                                                   num_threads, K, W, num_nodes_to_cache, search_io_limit, Lvec,
-                                                  fail_if_recall_below, query_filters, use_reorder_data);
+                                                  fail_if_recall_below, query_filters, use_reorder_data,
+                    entry_mode, entry_pool_file, entry_selection_csv);
             else
             {
                 std::cerr << "Unsupported data type. Use float or int8 or uint8" << std::endl;
