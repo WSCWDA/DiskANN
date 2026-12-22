@@ -108,3 +108,11 @@ if (NOT MSVC)
             RUNTIME
     )
 endif()
+# Fixed-graph MIPS PQ precision diagnosis.
+add_executable(generate_mips_pq generate_mips_pq.cpp)
+
+target_link_libraries(
+    generate_mips_pq
+    ${PROJECT_NAME}
+    ${DISKANN_TOOLS_TCMALLOC_LINK_OPTIONS}
+)
