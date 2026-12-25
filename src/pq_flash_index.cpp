@@ -229,6 +229,17 @@ void PQFlashIndex<T, LabelT>::set_entry_pool(const std::vector<uint32_t> &node_i
                   << " candidate nodes" << std::endl;
 }
 
+template <typename T, typename LabelT>
+void PQFlashIndex<T, LabelT>::configure_catapult(uint32_t num_hash, uint32_t bucket_capacity, uint64_t seed)
+{
+    if (!_load_flag || _data_dim == 0)
+        throw std::logic_error("Configure Catapult only after loading the SSD index");
+    // Each bucket is protected by a shared mutex. Configuration is NOT safe during search.
+    _catapult_store.reset(new CatapultStore<T>(_data_dim, num_hash, bucket_capacity, seed));
+    diskann::cout << "SSD Catapult enabled: hash planes=" << num_hash
+                  << ", bucket capacity=" << bucket_capacity << ", seed=" << seed << std::endl;
+}
+
 template <typename T, typename LabelT> void PQFlashIndex<T, LabelT>::load_cache_list(std::vector<uint32_t> &node_list)
 {
     diskann::cout << "Loading the cache list into memory.." << std::flush;
@@ -1442,20 +1453,49 @@ void PQFlashIndex<T, LabelT>::cached_beam_search(const T *query1, const uint64_t
         }
     }
 
-    if (stats != nullptr)
+    // Catapult uses the same query signature and bounded per-bucket LRU as the
+    // authors' C++ in-memory implementation. Unlike Index::search(), entry
+    // distances are evaluated from DRAM-resident PQ codes, with no extra SSD I/O.
+    uint64_t catapult_signature = 0;
+    std::vector<uint32_t> catapult_seeds;
+    if (_catapult_store != nullptr && !use_filter)
     {
-        stats->entry_selection_us = static_cast<float>(entry_selection_timer.elapsed());
-        stats->entry_id = best_medoid;
-        stats->entry_candidates = static_cast<uint32_t>(
-            !use_filter && !_nearest_entry_pool.empty() ? _nearest_entry_pool.size() :
-            (use_filter ? 0 : _num_medoids));
+        catapult_signature = _catapult_store->signature(aligned_query_T);
+        const auto history = _catapult_store->get_bucket(catapult_signature);
+        catapult_seeds.reserve(history.size());
+        for (size_t history_id : history)
+        {
+            if (history_id >= _num_points || history_id == best_medoid ||
+                (_num_frozen_points == 1 && history_id == _frozen_location))
+                continue;
+            catapult_seeds.push_back(static_cast<uint32_t>(history_id));
+        }
     }
+
     compute_dists(&best_medoid, 1, dist_scratch);
     retset.insert(Neighbor(best_medoid, dist_scratch[0]));
     visited.insert(best_medoid);
 #ifdef DISKANN_IO_BENCH
     node_trace.add("ENTRY", best_medoid, get_node_sector(best_medoid) * defaults::SECTOR_LEN);
 #endif
+    for (uint32_t seed_id : catapult_seeds)
+    {
+        if (!visited.insert(seed_id).second)
+            continue;
+        compute_dists(&seed_id, 1, dist_scratch);
+        retset.insert(Neighbor(seed_id, dist_scratch[0]));
+#ifdef DISKANN_IO_BENCH
+        node_trace.add("ENTRY", seed_id, get_node_sector(seed_id) * defaults::SECTOR_LEN);
+#endif
+    }
+    if (stats != nullptr)
+    {
+        stats->entry_selection_us = static_cast<float>(entry_selection_timer.elapsed());
+        stats->entry_id = best_medoid;
+        const size_t base_count = !use_filter && !_nearest_entry_pool.empty() ?
+            _nearest_entry_pool.size() : (use_filter ? 0 : _num_medoids);
+        stats->entry_candidates = static_cast<uint32_t>(base_count + catapult_seeds.size());
+    }
 
     uint32_t cmps = 0;
     uint32_t hops = 0;
@@ -1769,6 +1809,12 @@ void PQFlashIndex<T, LabelT>::cached_beam_search(const T *query1, const uint64_t
 #ifdef USE_BING_INFRA
     ctx.m_completeCount = 0;
 #endif
+
+    // Publish the actual top-1 result, matching the original C++ CatapultDB
+    // online-history rule. A query that only reads a cached node still updates
+    // the shared history; filtered queries never mix filtered and global buckets.
+    if (_catapult_store != nullptr && !use_filter && k_search > 0 && !full_retset.empty())
+        _catapult_store->insert(catapult_signature, static_cast<size_t>(indices[0]));
 
     if (stats != nullptr)
     {
