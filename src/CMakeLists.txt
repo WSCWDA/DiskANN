@@ -13,7 +13,8 @@ else()
         linux_aligned_file_reader.cpp math_utils.cpp natural_number_map.cpp
         in_mem_data_store.cpp in_mem_graph_store.cpp
         natural_number_set.cpp memory_mapper.cpp partition.cpp pq.cpp
-        pq_flash_index.cpp scratch.cpp logger.cpp utils.cpp filter_utils.cpp index_factory.cpp abstract_index.cpp pq_l2_distance.cpp pq_data_store.cpp)
+        pq_flash_index.cpp scratch.cpp logger.cpp utils.cpp filter_utils.cpp index_factory.cpp abstract_index.cpp pq_l2_distance.cpp pq_data_store.cpp
+        hash_start/catapult_store.cpp hash_start/hasher.cpp hash_start/lru_set.cpp)
     if (DISKANN_IO_BENCH)
         list(APPEND CPP_SOURCES io_bench/io_trace.cpp io_bench/query_context.cpp
             io_bench/posix_aligned_file_reader.cpp io_bench/io_uring_reader.cpp
