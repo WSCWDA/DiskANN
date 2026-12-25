@@ -43,6 +43,10 @@ namespace
 std::string io_backend = "libaio";
 std::string io_trace_path;
 std::string metrics_output;
+uint32_t catapult_planes = 8;
+uint32_t catapult_bucket_capacity = 40;
+uint64_t catapult_seed = 42;
+bool catapult_ordered = false;
 }
 
 void print_stats(std::string category, std::vector<float> percentiles, std::vector<float> results)
@@ -138,6 +142,9 @@ int search_disk_index(diskann::Metric &metric, const std::string &index_path_pre
     {
         return res;
     }
+
+    if (entry_mode == "catapult")
+        _pFlashIndex->configure_catapult(catapult_planes, catapult_bucket_capacity, catapult_seed);
 
     if (entry_mode == "nearest_pq")
     {
@@ -262,6 +269,10 @@ int search_disk_index(diskann::Metric &metric, const std::string &index_path_pre
         }
         else
             optimized_beamwidth = beamwidth;
+
+        // Isolate independent L sweeps: no online history may leak between runs.
+        if (entry_mode == "catapult")
+            _pFlashIndex->configure_catapult(catapult_planes, catapult_bucket_capacity, catapult_seed);
 
         query_result_ids[test_id].resize(recall_at * query_num);
         query_result_dists[test_id].resize(recall_at * query_num);
@@ -436,7 +447,19 @@ int main(int argc, char **argv)
         // Optional parameters
         po::options_description optional_configs("Optional");
         optional_configs.add_options()("entry_mode", po::value<std::string>(&entry_mode)->default_value("medoid"),
-                                       "Entry routing: medoid (original) or nearest_pq");
+                                       "Entry routing: medoid, nearest_pq, or catapult");
+        optional_configs.add_options()("catapult_planes",
+                                       po::value<uint32_t>(&catapult_planes)->default_value(8),
+                                       "Catapult random hyperplane count (1..16)");
+        optional_configs.add_options()("catapult_bucket_capacity",
+                                       po::value<uint32_t>(&catapult_bucket_capacity)->default_value(40),
+                                       "Per-signature history capacity (LRU)");
+        optional_configs.add_options()("catapult_seed",
+                                       po::value<uint64_t>(&catapult_seed)->default_value(42),
+                                       "Catapult random hyperplane RNG seed");
+        optional_configs.add_options()("catapult_ordered",
+                                       po::bool_switch(&catapult_ordered)->default_value(false),
+                                       "Require T=1 for deterministic chronological query replay");
         optional_configs.add_options()("entry_pool_file",
                                        po::value<std::string>(&entry_pool_file)->default_value(""),
                                        "Plain text candidate node IDs, one per line, required for nearest_pq");
@@ -499,7 +522,7 @@ int main(int argc, char **argv)
         return -1;
     }
 
-    if (entry_mode != "medoid" && entry_mode != "nearest_pq")
+    if (entry_mode != "medoid" && entry_mode != "nearest_pq" && entry_mode != "catapult")
     {
         std::cerr << "Unsupported entry_mode: " << entry_mode << std::endl;
         return -1;
@@ -507,6 +530,18 @@ int main(int argc, char **argv)
     if ((entry_mode == "nearest_pq") != !entry_pool_file.empty())
     {
         std::cerr << "entry_pool_file is required exactly when entry_mode=nearest_pq" << std::endl;
+        return -1;
+    }
+
+    if (entry_mode == "catapult" &&
+        (catapult_planes < 1 || catapult_planes > 16 || catapult_bucket_capacity == 0))
+    {
+        std::cerr << "Catapult requires --catapult_planes in [1,16] and --catapult_bucket_capacity > 0" << std::endl;
+        return -1;
+    }
+    if (catapult_ordered && (entry_mode != "catapult" || num_threads != 1))
+    {
+        std::cerr << "--catapult_ordered requires --entry_mode catapult --num_threads 1" << std::endl;
         return -1;
     }
 
