@@ -13,6 +13,7 @@
 #include "utils.h"
 #include "windows_customizations.h"
 #include "scratch.h"
+#include "hash_start/catapult_store.h"
 #include "tsl/robin_map.h"
 #include "tsl/robin_set.h"
 
@@ -48,6 +49,10 @@ template <typename T, typename LabelT = uint32_t> class PQFlashIndex
 
     // Opt-in, immutable after configuration, for unfiltered nearest-PQ routing.
     DISKANN_DLLEXPORT void set_entry_pool(const std::vector<uint32_t> &node_ids);
+
+    // Enable workload-history-driven dynamic entry seeds for SSD search.
+    // Call after load() and before starting query threads; reconfiguration resets history.
+    DISKANN_DLLEXPORT void configure_catapult(uint32_t num_hash, uint32_t bucket_capacity, uint64_t seed = 42);
 
 #ifdef EXEC_ENV_OLS
     DISKANN_DLLEXPORT void generate_cache_list_from_sample_queries(MemoryMappedFiles &files, std::string sample_bin,
@@ -209,6 +214,7 @@ template <typename T, typename LabelT = uint32_t> class PQFlashIndex
     // closest centroid as the starting point of search
     float *_centroid_data = nullptr;
     std::vector<uint32_t> _nearest_entry_pool;
+    std::unique_ptr<CatapultStore<T>> _catapult_store;
 
     // nhood_cache; the uint32_t in nhood_Cache are offsets into nhood_cache_buf
     unsigned *_nhood_cache_buf = nullptr;
