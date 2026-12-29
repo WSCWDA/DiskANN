@@ -21,3 +21,7 @@ jobs:
         run: |
           ./build-lmr/lmr_bench generate --graph /tmp/lmr_ci_graph.bin --regions 16 --nodes-per-region 128
           ./build-lmr/lmr_bench bench --graph /tmp/lmr_ci_graph.bin --regions 16 --nodes-per-region 128 --queries 128 --threads 2 --contexts 4 --approach-depth 3 --converge-nodes 12 --workload mq --engine reactor --scheduler locality --sharing 1 --direct 1
+          # Regression: duplicate physical reads must be distinct when sharing is disabled.
+          ./build-lmr/lmr_bench bench --graph /tmp/lmr_ci_graph.bin --regions 16 --nodes-per-region 128 --queries 64 --threads 2 --contexts 4 --approach-depth 3 --approach-width 4 --converge-nodes 12 --converge-width 8 --io-credit 8 --workload uniform --engine reactor --scheduler fifo --sharing 0 --direct 1
+          ./build-lmr/lmr_bench bench --graph /tmp/lmr_ci_graph.bin --regions 16 --nodes-per-region 128 --queries 64 --threads 2 --contexts 4 --approach-depth 3 --approach-width 4 --converge-nodes 12 --converge-width 8 --io-credit 8 --workload uniform --engine reactor --scheduler locality --sharing 1 --direct 1
+          ./build-lmr/lmr_bench bench --graph /tmp/lmr_ci_graph.bin --regions 16 --nodes-per-region 128 --queries 64 --threads 2 --contexts 4 --approach-depth 3 --approach-width 4 --converge-nodes 12 --converge-width 8 --io-credit 8 --workload uniform --engine openmp --scheduler fifo --sharing 0 --direct 1
