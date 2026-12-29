@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+project(lmr_v2 LANGUAGES CXX)
+find_package(Threads REQUIRED)
+add_executable(lmr_v2 execution_bench.cpp)
+target_compile_features(lmr_v2 PRIVATE cxx_std_17)
+target_link_libraries(lmr_v2 PRIVATE Threads::Threads)
+enable_testing()
+add_test(NAME v2_smoke COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/smoke.sh $<TARGET_FILE:lmr_v2>)
