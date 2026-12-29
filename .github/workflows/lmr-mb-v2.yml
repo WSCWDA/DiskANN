@@ -1,0 +1,16 @@
+name: LMR MB V2
+on:
+  push:
+    branches: [LMR-MB]
+    paths:
+      - 'experiments/lmr_mb/**'
+      - '.github/workflows/lmr-mb-v2.yml'
+  workflow_dispatch:
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S experiments/lmr_mb/v2 -B build-lmr-v2 -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build-lmr-v2 -j2
+      - run: ctest --test-dir build-lmr-v2 --output-on-failure
