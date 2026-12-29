@@ -1,0 +1,23 @@
+name: LMR-MB
+on:
+  push:
+    branches: [LMR-MB]
+    paths:
+      - 'experiments/lmr_mb/**'
+      - '.github/workflows/lmr-mb.yml'
+  workflow_dispatch:
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure and build
+        run: |
+          cmake -S experiments/lmr_mb -B build-lmr -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-lmr -j 2
+      - name: Functional selftest
+        run: ctest --test-dir build-lmr --output-on-failure
+      - name: Direct I/O smoke
+        run: |
+          ./build-lmr/lmr_bench generate --graph /tmp/lmr_ci_graph.bin --regions 16 --nodes-per-region 128
+          ./build-lmr/lmr_bench bench --graph /tmp/lmr_ci_graph.bin --regions 16 --nodes-per-region 128 --queries 128 --threads 2 --contexts 4 --approach-depth 3 --converge-nodes 12 --workload mq --engine reactor --scheduler locality --sharing 1 --direct 1
