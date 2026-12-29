@@ -90,7 +90,9 @@ Metrics execute2(const Options& o,const std::vector<Query>& qs){
    std::vector<Demand> demands;
    size_t n=active.size();
    unsigned width=c.converge_width;
-   for(unsigned slot=0;slot<width;slot++)for(size_t j=0;j<n;j++){
+   for(size_t k=0;k<size_t(width)*n;k++){
+    unsigned slot=o.stage<2?k%width:k/n;
+    size_t j=o.stage<2?k/width:k%n;
     auto& q=*active[(rr+j)%n];if(q.done)continue;
     if(q.step<c.approach_depth){
      if(slot==0&&!q.primary_issued&&!q.pending)demands.push_back({&q,index_of(q.q->region,q.cur,c),true});
@@ -116,7 +118,7 @@ Metrics execute2(const Options& o,const std::vector<Query>& qs){
     for(size_t i=0;i<demands.size();i++){
      auto d=demands[i];if(!accept(d))continue;
      unsigned v=1;
-     if(o.stage>=5){v=d.approach?4:1;for(size_t j=i+1;j<demands.size();j++)if(demands[j].node==d.node&&demands[j].q!=d.q&&accept(demands[j]))v++;}
+     if(o.stage>=5 && rr%4!=0){v=d.approach?4:1;for(size_t j=0;j<demands.size();j++)if(demands[j].node==d.node&&demands[j].q!=d.q&&accept(demands[j]))v++;}
      if(best==demands.size()||v>score){best=i;score=v;}
     }
     if(best==demands.size())break;
@@ -125,7 +127,6 @@ Metrics execute2(const Options& o,const std::vector<Query>& qs){
     if(o.stage>=6&&hit!=cache.end()){
      mark(d);s.logical++;m.ready++;hit->second.stamp=++stamp;deliver(*d.q,d.node,hit->second.data,cfg,s);continue;
     }
-    auto before=s.shared;
     bool share=o.stage>=2;
     if(o.stage<2&&io.inflight()>=cfg.io_credit)continue;
     if(!io.issue(d.node,d.q,true,share,s))continue;
@@ -137,7 +138,6 @@ Metrics execute2(const Options& o,const std::vector<Query>& qs){
       if(io.issue(x.node,x.q,true,true,s)){mark(x);m.frontier+=s.shared-h;it=demands.erase(it);continue;}
      }++it;
     }
-    (void)before;
    }
    if(o.stage>=2)rr++;
    auto completions=io.poll(!progress&&io.inflight()>0);
