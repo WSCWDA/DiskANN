@@ -120,6 +120,8 @@ struct IOOp {
 class Backend {
  int fd_=-1;uint32_t credit_,delay_;aio_context_t ctx_=0;bool enabled_=false;
  std::unordered_map<uint64_t,std::unique_ptr<IOOp>> outstanding_;
+ std::unordered_map<uint64_t,uint64_t> inflight_by_node_;
+ uint64_t next_request_id_=1;
 public:
  Backend(const Config& c):credit_(c.io_credit),delay_(c.io_delay_us) {
   fd_=open(c.graph.c_str(),O_RDONLY|(c.direct?O_DIRECT:0));
@@ -131,8 +133,13 @@ public:
  size_t inflight() const {return outstanding_.size();}
  bool issue(uint64_t node,Context* owner,bool primary,bool sharing,Stats& s) {
   if(sharing){
-   auto it=outstanding_.find(node);
-   if(it!=outstanding_.end()){it->second->waiters.push_back({owner,primary});s.shared++;s.logical++;return true;}
+   auto found=inflight_by_node_.find(node);
+   if(found!=inflight_by_node_.end()){
+    auto it=outstanding_.find(found->second);
+    require(it!=outstanding_.end(),"invalid dedup entry");
+    it->second->waiters.push_back({owner,primary});
+    s.shared++;s.logical++;return true;
+   }
   }
   if(outstanding_.size()>=credit_)return false;
   auto op=std::make_unique<IOOp>();op->node=node;op->waiters.push_back({owner,primary});
@@ -140,9 +147,13 @@ public:
   memset(op->buf,0,RECORD);
   op->cb.aio_fildes=fd_;op->cb.aio_lio_opcode=IOCB_CMD_PREAD;
   op->cb.aio_buf=reinterpret_cast<uint64_t>(op->buf);op->cb.aio_nbytes=RECORD;
-  op->cb.aio_offset=node*RECORD;op->cb.aio_data=node;
+  op->cb.aio_offset=node*RECORD;
+  const uint64_t request_id=next_request_id_++;
+  op->cb.aio_data=request_id;
   if(enabled_){struct iocb* ptr=&op->cb;int n=aio_submit(ctx_,1,&ptr);if(n!=1){free(op->buf);return false;}}
-  outstanding_.emplace(node,std::move(op));s.physical++;s.logical++;return true;
+  outstanding_.emplace(request_id,std::move(op));
+  if(sharing)inflight_by_node_.emplace(node,request_id);
+  s.physical++;s.logical++;return true;
  }
  struct Completion {uint64_t node;Record record;std::vector<IOOp::Waiter> waiters;};
  std::vector<Completion> poll(bool block) {
@@ -154,6 +165,8 @@ public:
    require(pread(fd_,op.buf,RECORD,off_t(op.node*RECORD))==ssize_t(RECORD),"pread error");
    Completion cc{};cc.node=op.node;memcpy(&cc.record,op.buf,RECORD);
    cc.waiters=std::move(op.waiters);free(op.buf);out.push_back(std::move(cc));
+   if(inflight_by_node_.count(op.node)&&inflight_by_node_.at(op.node)==it->first)
+    inflight_by_node_.erase(op.node);
    outstanding_.erase(it);return out;
   }
   std::vector<struct io_event> events(std::min<size_t>(outstanding_.size(),credit_));
@@ -161,11 +174,15 @@ public:
   int n=aio_events(ctx_,block?1:0,events.size(),events.data(),&ts);
   require(n>=0,"io_getevents failed");
   for(int i=0;i<n;i++) {
-   uint64_t node=events[i].data;auto it=outstanding_.find(node);
+   uint64_t request_id=events[i].data;
+   auto it=outstanding_.find(request_id);
    require(it!=outstanding_.end(),"unexpected completion");
-   auto& op=*it->second;require(events[i].res==ssize_t(RECORD),"short or failed async read");
+   auto& op=*it->second;uint64_t node=op.node;
+   require(events[i].res==ssize_t(RECORD),"short or failed async read");
    Completion cc{};cc.node=node;memcpy(&cc.record,op.buf,RECORD);
    cc.waiters=std::move(op.waiters);free(op.buf);out.push_back(std::move(cc));
+   if(inflight_by_node_.count(node)&&inflight_by_node_.at(node)==request_id)
+    inflight_by_node_.erase(node);
    outstanding_.erase(it);
   }
   return out;
